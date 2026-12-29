@@ -1,0 +1,120 @@
+\documentclass[a4paper,oneside,10pt,ngerman,english]{scrartcl}
+
+\usepackage{exercises}
+\usepackage{tipa}
+
+\graphicspath{{images}}
+
+\begin{document}
+\title{Kaczmarz Algorithm}
+\date{2026-11-19}
+\reportnumber{Tasksheet 1}
+\maketitle
+
+\section{Kaczmarz Algorithm}
+
+The \nameref{alg:kaczmarz} is implemented in MATLAB and evaluated in a test procedure.
+
+\begin{algorithm}
+\caption{Kaczmarz Algorithm}\label{alg:kaczmarz}
+\begin{algorithmic}
+    \Require{$H$, $y$, $K$}
+    \Ensure{$\hat{\vec{x}}$}
+    
+    \State $m\gets$ number of rows of $H$
+    \State $p\gets$ number of columns of $H$
+    
+    \For{$k = 1 \ldots K$}
+        \State $k\urcorner \gets ((k-1)\operatorname{mod} m) + 1$ 
+        \Comment{$k\urcorner \in [1,m]$}
+        \State $\vec{h}_{k\urcorner} \gets k\urcorner$-th row of $H$
+        \State $\mu_{k} \gets 1 / \norm{\vec{h}_{k\urcorner}}^2$
+        \State $\hat{\vec{x}} \gets \hat{\vec{x}} + \mu_k\vec{h}_{k\urcorner}(y_{k\urcorner} - \vec{h}_{k\urcorner}^{\T}\hat{\vec{x}})$
+    \EndFor
+    
+\end{algorithmic}
+\end{algorithm}
+
+In the test procedure, the dimensions of $\vec{x}\in\R^{p}$, $\vec{y}\in\R^{m}$ and $\mat{H}\in \R^{m\times p}$ are chosen $m=100$ and $p=10$. To evaluate the algorithm, a Monte-Carlo simulation with $N=1000$ runs has been carried out. Each simulation run generates a random true parameter vector $\vec x$ and a random model $\mat H$ from a uniform distribution in $[0, 1]$. The measurement vector $\vec{y}$ of the model is calculated and subjected to additive white Gaussian noise with a given $SNR \in \{20, 30, 100\}\mathrm{dB}$. Then the LS-Solution is calculated directly and the \nameref{alg:kaczmarz} is ran for $K=1000$ iterations. The \nameref{alg:kaczmarz} has been modified to save the squared error norm $\norm{\hat{\vec{x}}-\vec{x}}^2$ in each iteration. After all $1000$ runs, the average squared error norm of the Kaczmarz and Least-Squares estimate is calculated and plotted. For a better view on the convergence curve, the error is given in decibels. The Simulation results are shown in \autoref{fig:results}. The implementation can be found in \autoref{apx:code}.
+
+\begin{figure}[h]
+    \centering
+    \begin{subfigure}[t]{0.33\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{images/Kaczmarz_20dB.pdf}
+    \caption{$SNR=20\mathrm{dB}$}
+    \end{subfigure}\hfill
+    \begin{subfigure}[t]{0.33\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{images/Kaczmarz_30dB.pdf}
+    \caption{$SNR=30\mathrm{dB}$}
+    \end{subfigure}\hfill
+    \begin{subfigure}[t]{0.33\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{images/Kaczmarz_100dB.pdf}
+    \caption{$SNR=100\mathrm{dB}$}
+    \end{subfigure}
+    \caption{Average convergence curve over $N=1000$ Kaczmarz simulations with random parameters and models for different signal to noise ratios on the output vector.}\label{fig:results}
+\end{figure}
+
+\newpage
+\section{Architecture for Kaczmarz Algorithm}
+
+To construct an architecture for the \nameref{alg:kaczmarz}, we decompose the algorithm into its basic arithmetic operations per iteration. These are listed in order in \autoref{tab:kaczmarz-ops}.
+
+\begin{table}[h]
+    \centering
+    \caption{Basic arithmetic operations per iteration of the Kaczmarz algorithm}\label{tab:kaczmarz-ops}
+    \begin{tabularx}{\textwidth}{llX}
+        \toprule
+        1 & Scalar Product (Sum of scalar multiples) & $\alpha_{k} = \vec{h}_{k\urcorner}^{\T}\hat{\vec{x}} = \sum_{i=1}^p H_{k\urcorner i}\hat{\vec{x}}_i$ \\
+        2 & Scalar Subtraction                       & $r_{k} = y_{k\urcorner} - \alpha_{k}$ \\
+        3 & Scalar Multiplication                    & $\beta_{k} = \mu_{k\urcorner} r_{k}$ \\
+        4 & Scalar times Vector Multiplication       & $\Delta\hat{\vec{x}}_k = \vec{h}_{k\urcorner}\beta_k$ \\
+        5 & Vector addition                          & $\hat{x}_{k+1} = \hat{\vec{x}}_{k} + \Delta \hat{\vec{x}}_k$ \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\paragraph{Arithemtic} To calculate the Scalar Product, we need $p$ parallel multipliers and one pipelined adder tree. The scalar subtraction requires one adder. The scalar multiplication requires one multiplier. Calculating a scalar times a vector requires $p$ multipliers. The scalar $\beta_k$ has to be fed into every multiplier for each vector element. Adding two vectors requires $p$ adders.
+
+Note that we have two steps (1) and (4), which require element wise multiplication. Since the requirement states, that only $p$ parallel multipliers should be used, we need to include some control logic to share the multipliers between these steps. The common term in the element-wise multiplications is $\vec{h}_{k\urcorner}$, so only one input of each multiplier needs to be switched between $\hat{\vec{x}}$ and $\beta_k$. The input of the PAT needs to be set to zero when operation (4) is in progress. Intermediate registers are inserted to reduce long combinatorial chains and store the values between operations.
+
+The complete datapath is drawn in \autoref{fig:datapath}. The type and count for each component is listed in \autoref{tab:kaczmarz-usage}.
+
+\paragraph{Memory} $\mat{H}$ is accessed row wise, so it would be ideal to have $p$ single-ported memories of size $m$ which each store a column of $\mat H$. To retrieve a row $\vec{h}_{k\urcorner}$, we address all memories with the same address $k\urcorner \in [1, m]$. Since the parameter vector estimate $\hat{\vec{x}}$ is changed every iteration, it is stored in a register of $p$ D-Flip Flops. The measurement vector $y_{k\urcorner}$ is only read, so it is stored in a single-ported memory of size $m$. The step sizes are pre-calculated and also stored in a single-ported memory of size $m$.
+
+The memory blocks are shown in \autoref{fig:mem}.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=\textwidth]{architectur_Mem.pdf}
+    \caption{Memory for $\mat H$, $\vec y$ and $\vec \mu$}\label{fig:mem}
+\end{figure}
+
+\begin{figure}
+    \centering
+    \includegraphics[width=0.7\textwidth]{architecture.pdf}
+    \caption{Datapath for the Kaczmarz Algorithm. Control Signals: Set $S=1$ to Compute the Scalar Product $\vec{h}_{k\urcorner}^{\T}\hat{\vec{x}}$, otherwise $\vec{h}_{k\urcorner}\beta_k$. Set $U_{\alpha} = 1$ to store the scalar product result when the PAT result is ready, otherwise keep the current result in the register. Set $U_{\hat{\vec{x}}} = 1$ to update the parameter estimate, otherwise keep the current result in the register. The Control logic also handle the iteration logic by incrementing $k\urcorner$ when an iteration is complete.}\label{fig:datapath}
+\end{figure}
+
+\begin{table}
+    \centering
+    \caption{Kaczmarz component usage}\label{tab:kaczmarz-usage}
+    \begin{tabularx}{\textwidth}{llX}
+        \toprule
+        Component            & Count  & Note \\ \midrule
+        Adder                & $p+1$  & One as subtractor \\
+        Multiplier           & $p+1$  & \\
+        Registers Flip Flops & $p+2$  & \\
+        Multiplexers         & $3p+1$ & \\
+        Pipelined Adder Tree & $1$    & \\
+        Single Ported Memory & $p+3$  & size $m$ \\
+        Double Ported Memory & $0$    & \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+\appendix
+\input{appendix}
+
+\end{document}
